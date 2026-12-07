@@ -11,15 +11,31 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
 
 from app.config import Config
-from app.errors import AppError, Conflict, NotFound, ValidationFailed
+from app.errors import (
+    AppError,
+    Conflict,
+    EmailDeliveryFailed,
+    EmailNotVerified,
+    InvalidAccessToken,
+    InvalidCredentials,
+    InvalidVerificationCode,
+    NotFound,
+    ResendTooSoon,
+    ValidationFailed,
+)
 from app.logging_context import configure_logging, request_id
+from app.repositories.auth_repository import AuthRepository
 from app.repositories.book_repository import BookRepository
 from app.repositories.database import Database
 from app.repositories.member_repository import MemberRepository
-from app.routes import books, members
+from app.repositories.task_repository import TaskRepository
+from app.routes import auth, books, members, tasks
+from app.services.auth_service import AuthService
 from app.services.book_service import BookService
+from app.services.email_service import EmailService
 from app.services.member_service import MemberService
 from app.services.ports import Repositories
+from app.services.task_service import TaskService
 
 log = logging.getLogger("app.http")
 
@@ -45,7 +61,7 @@ def create_app(overrides: dict | None = None) -> FastAPI:
     app = FastAPI(
         title="Bookshelf Library API",
         version="1.0.0",
-        description="Layered FastAPI lab: Books and Members CRUD with inventory borrowing rules.",
+        description="FastAPI lab for library inventory, account authentication, and personal tasks.",
         debug=False,
     )
     app.state.config = config
@@ -61,8 +77,12 @@ def create_app(overrides: dict | None = None) -> FastAPI:
 
     app.state.book_service = BookService(unit_of_work, config.MAX_COPIES)
     app.state.member_service = MemberService(unit_of_work)
+    app.state.auth_service = AuthService(AuthRepository(), EmailService(config), config)
+    app.state.task_service = TaskService(TaskRepository())
     app.include_router(books.router)
     app.include_router(members.router)
+    app.include_router(auth.router)
+    app.include_router(tasks.router)
 
     @app.get("/health", tags=["Operations"])
     def health():
@@ -74,9 +94,20 @@ def create_app(overrides: dict | None = None) -> FastAPI:
             ValidationFailed: (422, "Validation failed", "validation_failed"),
             NotFound: (404, "Resource not found", "not_found"),
             Conflict: (409, "Request conflicts with current state", "conflict"),
+            InvalidVerificationCode: (400, "Bad request", "invalid_verification_code"),
+            InvalidCredentials: (401, "Unauthorized", "invalid_credentials"),
+            InvalidAccessToken: (401, "Unauthorized", "invalid_access_token"),
+            EmailNotVerified: (403, "Forbidden", "email_not_verified"),
+            ResendTooSoon: (429, "Too many requests", "resend_too_soon"),
+            EmailDeliveryFailed: (503, "Service unavailable", "email_delivery_failed"),
         }
         status, title, code = mappings[type(exc)]
-        return problem(request, status, title, exc.detail, code, exc.errors)
+        headers = None
+        if isinstance(exc, ResendTooSoon):
+            headers = {"Retry-After": str(exc.retry_after)}
+        elif isinstance(exc, (InvalidCredentials, InvalidAccessToken)):
+            headers = {"WWW-Authenticate": "Bearer"}
+        return problem(request, status, title, exc.detail, code, exc.errors, headers=headers)
 
     @app.exception_handler(RequestValidationError)
     async def handle_validation(request: Request, exc: RequestValidationError):

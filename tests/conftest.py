@@ -1,3 +1,5 @@
+import secrets
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -11,6 +13,13 @@ def app(tmp_path):
         "LOG_LEVEL": "INFO",
         "MAX_COPIES": 5,
         "DATABASE_PATH": str(tmp_path / "library.sqlite3"),
+        "EMAIL_DELIVERY": "console",
+        "EMAIL_OTP_TTL_SECONDS": 600,
+        "EMAIL_OTP_RESEND_SECONDS": 60,
+        "JWT_SECRET": secrets.token_hex(32),
+        "JWT_ALGORITHM": "HS256",
+        "JWT_ISSUER": "task2-tests",
+        "JWT_ACCESS_TTL_SECONDS": 900,
     })
 
 

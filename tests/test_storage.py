@@ -18,6 +18,7 @@ def test_records_survive_a_new_app_instance(app, client, make_book, make_member)
         "APP_ENV": "test",
         "DATABASE_PATH": app.state.config.DATABASE_PATH,
         "MAX_COPIES": 5,
+        "JWT_SECRET": app.state.config.JWT_SECRET,
     })) as restarted:
         assert restarted.get(f"/books/{book['id']}").json()["available_copies"] == 1
         assert restarted.get(f"/members/{member['id']}").json() == member
@@ -42,6 +43,7 @@ def test_simultaneous_borrows_cannot_take_the_same_last_copy(app, client, make_b
     second_app = create_app({
         "APP_ENV": "test", "MAX_COPIES": 5,
         "DATABASE_PATH": app.state.config.DATABASE_PATH,
+        "JWT_SECRET": app.state.config.JWT_SECRET,
     })
     with TestClient(second_app) as second_client:
         def borrow(test_client):

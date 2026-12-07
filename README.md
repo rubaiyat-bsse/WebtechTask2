@@ -2,12 +2,14 @@
 
 CSE 3102L Web Technology Lab, Topic 04: Backend Frameworks and Architecture.
 
-This is a fresh implementation directly inside `task2/`. It implements two features:
+This implementation lives directly inside `task2/`. It includes:
 
 1. **Book catalogue and inventory:** create, read, list, update and delete books; borrow and return copies.
 2. **Member directory:** create, read, list, update and delete library members; prevent duplicate email addresses.
+3. **Authentication:** register, verify an email with a one-time code, and sign in for a JWT access token.
+4. **Personal tasks:** create, list, read, update, and delete your own tasks.
 
-Both resources have a complete CRUD lifecycle. CRUD means **Create, Read, Update, Delete**. Borrowing adds the slide's example of an operation that can fail because of a business rule.
+Both library resources have a complete CRUD lifecycle. CRUD means **Create, Read, Update, Delete**. Borrowing adds the slide's example of an operation that can fail because of a business rule.
 
 The layout follows the professor's four layers: **handler -> service -> repository**, with **domain objects containing rules**. It also includes environment configuration, dependency injection, centralized errors, request IDs, request/service logs, persistent SQLite storage, and automated tests.
 
@@ -25,10 +27,91 @@ cp .env.example .env
 set -a
 source .env
 set +a
+export JWT_SECRET="$(python -c 'import secrets; print(secrets.token_hex(32))')"
 python run.py
 ```
 
 Open [Swagger UI](http://127.0.0.1:8000/docs) to inspect and try the endpoints.
+
+### Test the authentication flow in Postman
+
+Send a JSON request to `POST http://127.0.0.1:8000/auth/register` with
+`Content-Type: application/json`:
+
+```json
+{
+  "name": "Ayesha Rahman",
+  "email": "ayesha@example.com",
+  "password": "a local demo passphrase"
+}
+```
+
+Registration returns `201 Created` with the user's ID, name, normalized email,
+and `is_verified: false`. Repeat the request with the same email in a different
+case to see `409 Conflict`. Passwords must contain 15–128 characters.
+
+With `EMAIL_DELIVERY=console`, read the six-digit code from the terminal where
+the server is running. It expires after 10 minutes by default
+(`EMAIL_OTP_TTL_SECONDS=600`). Send the code as a JSON string so Postman retains
+any leading zeros.
+
+Use `http://127.0.0.1:8000` as the base URL and select **Body → raw → JSON**.
+
+| Method and path | Example body | Example success response |
+| --- | --- | --- |
+| `POST /auth/verify-email` | `{"email":"ayesha@example.com","otp":"{{verification_code}}"}` | `200 {"message":"Email verified. You can now log in."}` |
+| `POST /auth/resend-verification` | `{"email":"ayesha@example.com"}` | `200 {"message":"A new verification code was sent."}` |
+| `POST /auth/login` | `{"email":"ayesha@example.com","password":"a local demo passphrase"}` | `200 {"access_token":"<signed JWT>","token_type":"bearer"}` |
+
+Set the Postman variable `verification_code` to the most recent code printed by
+the server. Resend is only for an unverified account. Wait at least 60 seconds
+after the previous send (`EMAIL_OTP_RESEND_SECONDS=60`). Sooner requests return
+`429` with a `Retry-After` header in seconds. A successful resend replaces the
+previous code. Wrong, expired, or used codes return `400`. A code stops working
+after five wrong attempts, after which you can request a new one.
+
+Login returns `401` with “Invalid email or password.” for unknown emails and
+wrong passwords. A correct password on an unverified account returns `403`.
+The JWT expires after 15 minutes by default (`JWT_ACCESS_TTL_SECONDS=900`).
+`JWT_ISSUER` defaults to `task2`, and `JWT_ALGORITHM` is explicitly set to
+`HS256`. Configure `JWT_SECRET` in the environment with at least 32 random
+bytes, such as the hex string generated in the quick start.
+
+For real delivery, set `EMAIL_DELIVERY=smtp`,
+`SMTP_HOST`, `SMTP_PORT`, and `SMTP_FROM` in your local environment. If the
+server requires authentication, also set `SMTP_USERNAME` and `SMTP_PASSWORD`.
+SMTP uses STARTTLS. Console delivery is available in development and test.
+
+Each app instance keeps users and OTP records in its own Python lists. Restarting
+the process clears these records. The code is available through the configured
+delivery channel, and the API stores only its keyed hash. The library routes use
+their existing SQLite storage.
+
+### Use the protected task routes
+
+After login, copy `access_token` into Postman's **Authorization → Bearer Token**
+field for each task request. Postman sends it as `Authorization: Bearer <token>`.
+
+| Method and path | Example body | Success |
+| --- | --- | --- |
+| `POST /tasks` | `{"title":"Review notes"}` | `201` with the task and its `Location` header |
+| `GET /tasks` | | `200` with your tasks |
+| `GET /tasks/{task_id}` | | `200` with the task |
+| `PUT /tasks/{task_id}` | `{"title":"Review notes","completed":true}` | `200` with the updated task |
+| `DELETE /tasks/{task_id}` | | `204` with an empty body |
+
+Tasks have UUIDs and live in a Python list. A new task defaults to
+`completed: false`. The server sets the owner from the signed-in account.
+A request for a task belonging to another account returns the same `404`
+as a request for a missing task.
+
+FastAPI runs the Bearer parser and `get_current_user` through `Depends` before
+it calls a task handler. The dependency validates the JWT, loads the verified
+account identified by `sub`, and compares the signed `token_version` with
+the version stored on that account. Failure returns `401` with
+`WWW-Authenticate: Bearer` and ends the request before the handler can run.
+Incrementing the stored version revokes previously issued tokens for that
+account. The user can log in again for a token with the current version.
 
 Other useful URLs:
 
@@ -52,7 +135,7 @@ python -m pytest -q
 Verified result:
 
 ```text
-60 passed
+78 passed
 ```
 
 The tests start the application themselves. No separate server, Postman, database service, or internet connection is required to run them after dependencies are installed.
@@ -76,7 +159,7 @@ The lab requirements on slides 24-25 and the layout on slides 27-30 guide this i
 | Request ID, request and service logs | Middleware and `logging_context.py` |
 | Environment settings and example | `config.py`, `.env.example`; `.env` ignored |
 | Declared and locked dependencies | `requirements.in` and hash-locked `requirements.txt` |
-| Five or more tests, including failure paths | 60 tests: 50 integration cases and 10 unit cases |
+| Five or more tests, including failure paths | 78 tests, including authentication and task ownership cases |
 | Automatically do what Postman would do | HTTP integration tests exercise real routes and SQLite |
 | Architecture explanation and AI disclosure | Sections below |
 
@@ -300,6 +383,179 @@ IDs must be positive integers. Reading or changing a missing resource gives 404.
 
 ## 9. One request through the entire system
 
+### Walkthrough: GET /books/1
+
+Start with a client asking to read one book:
+
+```bash
+curl -i http://127.0.0.1:8000/books/1 \
+  -H 'X-Request-ID: walkthrough-1'
+```
+
+Assume book 1 already exists with the example values in section 7. This GET has no request body. Its job is to read that record and return JSON; it does not borrow a copy or change the book.
+
+The explanation below follows the actual functions and classes in this project. Some steps are functions rather than classes: for example, our controller is the `get_book()` function, not a controller class.
+
+#### Before the request: which objects already exist?
+
+When `python run.py` calls `create_app()`, it constructs `Config`, the `FastAPI` application, a `Database` object and the two service objects. It initializes the tables, defines `unit_of_work()` and registers the routers and middleware.
+
+The `BookService` is stored on `app.state.book_service`. It already has the transaction factory and configured maximum copies. A GET reuses that service; it does not run `create_app()` or construct `Config` again. The `Database` object stores the file path; a database connection is opened later for the use case.
+
+#### Step 1: Uvicorn delivers the request to FastAPI
+
+Uvicorn listens on the TCP port, reads the HTTP request and invokes the FastAPI application. Within the HTTP layer, a `Request` object provides access to the method, URL, headers and application state.
+
+**Why this step exists:** something must handle the network connection and HTTP protocol before our Python application can select a use case. We do not want to implement a TCP server and HTTP parser inside `BookService`.
+
+#### Step 2: request_context() starts the shared request work
+
+File: `app/__init__.py`.
+
+The middleware reads `X-Request-ID`. Here, `walkthrough-1` is valid, so it stores that ID in the request context and starts a timer. It then calls the next part of the application with `await call_next(request)`.
+
+**Why this step exists:** tracking and timing are useful for every endpoint. Placing them in middleware avoids repeating the same code in every book and member handler. This function will resume when the inner application produces a response.
+
+#### Step 3: the router selects the handler and FastAPI prepares its arguments
+
+Files: `app/routes/books.py` and `app/dependencies.py`.
+
+The books `APIRouter` has the prefix `/books`. Its GET route `/{book_id}` matches the remaining `/1`:
+
+```python
+@router.get("/{book_id}", response_model=BookRead)
+def get_book(book_id: BookId, service: BookServiceDependency):
+    return service.get_book(book_id)
+```
+
+Before invoking this handler, FastAPI prepares two arguments:
+
+- `book_id`: the path text `"1"` becomes integer `1`, checked against `Path(gt=0)` through the `BookId` annotation.
+- `service`: `Depends(get_book_service)` calls the provider in `dependencies.py`, which returns `request.app.state.book_service`.
+
+`BookServiceDependency` is a type annotation describing how to obtain the service. It is not another service object or another business layer. A path such as `/books/abc` cannot produce the required integer argument, so validation returns 422 without calling the controller body.
+
+**Why this step exists:** routing chooses which operation the client requested; validation prepares a usable ID; dependency injection supplies the collaborator the handler needs. The handler can then focus on one operation without constructing repositories or opening database connections.
+
+#### Step 4: the get_book() controller calls BookService.get_book(1)
+
+File: `app/routes/books.py`.
+
+The handler calls `service.get_book(book_id)`. At this boundary, the HTTP request has been reduced to the value the use case needs: integer `1`.
+
+The `Request` object itself is not passed into the service, repository or domain object. Those objects do not need the client's HTTP headers or knowledge of FastAPI.
+
+**Why this step exists:** the controller is the HTTP adapter. It connects a URL to an application operation. Keeping this boundary small also means a command-line script can call the same service without pretending to send HTTP.
+
+#### Step 5: BookService opens a transaction and asks for the book
+
+File: `app/services/book_service.py`.
+
+```python
+def get_book(self, book_id: int) -> Book:
+    with self.unit_of_work() as repos:
+        return self._require(repos.books, book_id)
+```
+
+`self.unit_of_work` is the function defined and passed in by `create_app()`. Entering the `with` block runs that function, which:
+
+1. Enters `Database.transaction()` in `app/repositories/database.py`.
+2. Opens a `sqlite3.Connection` and begins the transaction.
+3. Constructs `BookRepository(connection)` and `MemberRepository(connection)`.
+4. Puts them in a `Repositories` object and supplies it as `repos`.
+
+`Repositories` is just a small container with `.books` and `.members` attributes. This GET uses only `.books`. Although the shared factory also constructs `MemberRepository`, it performs no member query.
+
+Next, `BookService._require(repos.books, 1)` calls the book repository's `get(1)` method.
+
+**Why this step exists:** the service represents the use case, including the requirement that the requested book must exist. The transaction factory gives the use case storage access with consistent commit, rollback and connection cleanup. The service uses repository operations rather than knowing SQLite connection details.
+
+#### Step 6: BookRepository reads a row and constructs a Book
+
+File: `app/repositories/book_repository.py`.
+
+```python
+def get(self, book_id: int) -> Book | None:
+    row = self.connection.execute(
+        "SELECT * FROM books WHERE id = ?", (book_id,)
+    ).fetchone()
+    if row is None:
+        return None
+    return Book(**dict(row))
+```
+
+The connection executes the SQL using `1` as a separate parameter. `fetchone()` retrieves one `sqlite3.Row`, or `None` if there is no match. For an existing record, `dict(row)` produces named values such as `title` and `total_copies`. `Book(**dict(row))` passes those values into the `Book` dataclass constructor.
+
+The repository therefore converts a database-specific row into an ordinary domain object:
+
+```python
+Book(
+    id=1,
+    title="Clean Architecture",
+    author="Robert C. Martin",
+    total_copies=2,
+    available_copies=2,
+)
+```
+
+**Why this step exists:** SQL, column names and row conversion belong together in the storage layer. Returning a `Book` lets the service work with the library's concepts without depending on `sqlite3.Row`.
+
+The `Book` class is involved here as the returned entity. This GET does not call `Book.borrow()`, `Book.give_back()` or `Book.validate()`. Reading an existing book does not require running a borrowing rule.
+
+#### Step 7: the result returns through the service and response schema
+
+`BookService._require()` checks the repository result. If it is a book, it returns that object. Exiting the `with` block completes the transaction and closes the connection before the service actually returns to the controller. This read issues no INSERT, UPDATE or DELETE; the shared wrapper still runs its transaction commands.
+
+The controller returns the `Book` to FastAPI. The route declares `response_model=BookRead`, defined in `app/schemas.py`. FastAPI uses that schema to validate and serialize the outgoing fields. `from_attributes=True` allows the schema to read attributes from the dataclass.
+
+**Why have both Book and BookRead?** `Book` represents the entity and its rules inside the application. `BookRead` defines what the HTTP client is allowed to receive. Keeping the response contract separate means adding an internal field to the entity does not automatically expose it through the API.
+
+`BookWrite` is not used for this request: it describes JSON input for POST and PUT, whereas this GET has no body.
+
+#### Step 8: middleware finishes and Uvicorn sends the response
+
+The response returns to `request_context()`. It adds `X-Request-ID: walkthrough-1` and writes an access log with method, path, status and elapsed time. `RequestIdFilter` in `logging_context.py` adds the current ID to the formatted application log record. This GET has no separate service event log; the request middleware records the access.
+
+Uvicorn sends the resulting HTTP response to the client. Its relevant contents are:
+
+```http
+HTTP/1.1 200 OK
+content-type: application/json
+x-request-id: walkthrough-1
+
+{
+  "id": 1,
+  "title": "Clean Architecture",
+  "author": "Robert C. Martin",
+  "total_copies": 2,
+  "available_copies": 2
+}
+```
+
+If book 1 does not exist, the repository returns `None`. `BookService._require()` raises `NotFound`, the central exception handler creates a 404 problem response, and the middleware still adds the request ID and logs the result. The repository reports the storage result; the service interprets it; the HTTP error handler chooses the status and JSON format.
+
+### Why use all these classes for one GET?
+
+A GET could be implemented in one function containing the SQL and JSON conversion. That is initially shorter. The reason for the separate objects becomes clearer when GET, POST, PUT, DELETE, borrow and return all need consistent behavior.
+
+| Component reached by this GET | Its responsibility | What separating it lets us change or test |
+| --- | --- | --- |
+| `FastAPI`, `APIRouter`, controller function | Translate an HTTP request into a use-case call | Change URLs or HTTP behavior without rewriting SQL |
+| `BookService` | Retrieve a required book and coordinate the storage work | Reuse the use case from a script; supply fake storage in tests |
+| `Database` and `sqlite3.Connection` | Transaction boundaries and connection lifetime | Apply cleanup and rollback consistently across use cases |
+| `Repositories` | Carry repositories sharing one transaction | Let a future use case coordinate several resources together |
+| `BookRepository` | Query storage and convert a row into an entity | Replace storage details while preserving repository operations |
+| `Book` | Represent the library entity, with rules available to changing operations | Test inventory rules independently of HTTP and SQL |
+| `BookRead` | Define the public response fields | Change internal representation without accidentally changing API output |
+
+These are ordinary function calls and object interactions inside one server process. They do not create a separate network request between each layer. For this GET, the service is deliberately small; it establishes the same use-case boundary used by the more involved borrow and update operations.
+
+There is a cost: more files, interfaces and calls to follow. For a disposable endpoint, that may be unnecessary. For this assignment, the structure is required by the slides and makes each responsibility visible. For a growing application, the benefit is that a change has a clear home instead of spreading HTTP handling, SQL and inventory rules through every endpoint.
+
+`BookStore` and `UnitOfWork` in `services/ports.py` describe the interfaces the service expects. They are not additional runtime stops that receive the request. `Config` is startup configuration, and `MemberService` is not called by this GET.
+
+### Compare with an operation that changes state
+
 Consider `POST /books/1/borrow`:
 
 1. **Uvicorn** receives the HTTP request and invokes FastAPI.
@@ -413,9 +669,9 @@ A pytest **fixture** prepares reusable test setup. `conftest.py` creates an app 
 Useful commands:
 
 ```bash
-python -m pytest -q                         # all 60 cases
+python -m pytest -q                         # all 78 cases
 python -m pytest -v                         # individual case names
-python -m pytest -m integration -q          # 50 HTTP/database integration cases
+python -m pytest -m integration -q          # 68 HTTP integration cases
 python -m pytest -m unit -q                 # 10 domain/service/configuration cases
 python -m pytest tests/test_books.py -v     # book feature only
 python -m pytest tests/test_storage.py -v   # persistence, rollback and race check
@@ -532,7 +788,7 @@ Lock generation and audits need internet access. Review the resulting changes an
 
 ## 16. Scope and tradeoffs
 
-This is a small backend assignment with two features. Members are a directory; inventory borrowing tracks **how many** copies are outstanding, not **which member** has each copy. There is no loans resource, due-date system, fine calculation, authentication, or authorization.
+The library tracks the number of outstanding copies and maintains a separate member directory. Account registration is available under `/auth/register`. Library routes are public during this stage.
 
 Adding member-linked lending would require a Loan domain object/repository and a service that changes the loan and book inventory in the same transaction. The existing shared-transaction structure can support that extension.
 

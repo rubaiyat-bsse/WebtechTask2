@@ -1,6 +1,9 @@
 # Application runtime
 fastapi
+email-validator
 pydantic
+pwdlib[argon2]
+PyJWT
 starlette
 uvicorn
 # HTTP integration tests
