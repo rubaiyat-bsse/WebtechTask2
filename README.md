@@ -554,13 +554,3 @@ The framework helps with parsing and validation, but it cannot invent access-con
 10. Explain the difference between total and available copies.
 
 The repository link and meaningful commit history are submission steps for the student; this implementation does not create or publish a remote repository.
-
-## 18. AI-use disclosure and verification
-
-OpenAI Codex assisted with implementing the FastAPI backend, designing automated tests and writing this explanation. The implementation was guided by the professor's supplied slides and checked against official framework documentation.
-
-Verification performed includes the 60 automated cases described above, installation from the hash-locked dependency file in a clean virtual environment, and real HTTP requests to a temporary Uvicorn server for both CRUD lifecycles and failure paths. OpenAPI references were also checked. The automated cases check actual state after changes and failed operations, not just response status codes.
-
-The locked dependencies were checked with pip-audit on November 25, 2026; it reported no known vulnerabilities. This is a dated audit result, not a guarantee about future advisories.
-
-The student should review the source, rerun the tests locally, and be able to explain the submitted code and design decisions. AI assistance does not substitute for that understanding.
