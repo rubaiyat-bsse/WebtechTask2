@@ -56,6 +56,10 @@ The one-minute limit is implemented against OTP issue times. A failed SMTP send 
 
 `EMAIL_BACKEND=smtp` selects `SMTPEmailService`. It builds a plain text message with Python's `email.message.EmailMessage`, uses Python's `smtplib`, and establishes encrypted transport. Port `587` uses STARTTLS; port `465` uses SMTP over SSL. SMTP connection, authentication, and sending errors are handled by the auth service and do not expose credentials or SMTP exception details in the HTTP response.
 
+SMTP is the handoff protocol between this app and the email provider. The app connects to Gmail, upgrades the connection to TLS, authenticates as `SMTP_SENDER_EMAIL` using `SMTP_PASSWORD`, and submits a message addressed to the user. Gmail then handles delivery. The sender address is the account sending from; the request's `email` is the recipient. The password is an App Password for eligible Gmail accounts, not a Google OAuth access token. Keep it in `.env` or another secret store and never commit it.
+
+Registration and password-reset requests send mail synchronously, so the HTTP request waits for SMTP. If sending fails, the caller gets a generic error or (for forgot-password, to avoid account discovery) the same generic response as success. Inspect the app's terminal for a transport or authentication issue; the API deliberately does not return SMTP exception detail or credentials. Check host, port, sender, App Password, network access, and the spam folder. The current message is plain text. Since users and OTP records are in memory, restarting the app invalidates issued codes even if their email remains in an inbox.
+
 ### SMTP environment variables
 
 Set these in `.env` or the process environment:
@@ -101,6 +105,71 @@ Replace the sample address and OTP. A successful response says `Email verified`.
 
 ## Endpoints
 
+## Test email and OAuth with Postman
+
+### Register and receive the verification email
+
+In Postman, create a `POST` request to `http://127.0.0.1:8000/auth/register`. Choose **Body → raw → JSON** and send:
+
+```json
+{
+  "name": "Postman Test",
+  "email": "an-inbox-you-can-check@example.com",
+  "password": "Test-password-123!"
+}
+```
+
+Use an inbox you can access. A `201 Created` response means registration succeeded; the OTP is not included in the response. Copy the six-digit code from the delivered email.
+
+### Verify the email
+
+Send `POST http://127.0.0.1:8000/auth/verify-email` with raw JSON:
+
+```json
+{
+  "email": "an-inbox-you-can-check@example.com",
+  "otp": "123456"
+}
+```
+
+Replace the sample address and code. A `200` response confirms verification; OAuth login requires a verified account.
+
+### Obtain an OAuth token
+
+For a request in Postman, open **Authorization**, select **OAuth 2.0**, and choose **Get New Access Token**. Configure:
+
+| Setting | Value |
+| --- | --- |
+| Grant Type | Authorization Code (With PKCE) |
+| Callback URL | `https://oauth.pstmn.io/v1/callback` |
+| Auth URL | `http://127.0.0.1:8000/oauth/authorize` |
+| Access Token URL | `http://127.0.0.1:8000/oauth/token` |
+| Client ID | `bookshelf-postman` |
+| Client Secret | Blank; this is a public client |
+| Code Challenge Method | `S256` |
+| Scope | `profile tasks` |
+
+Click **Get New Access Token**, then sign in in the opened Bookshelf page with the verified user's email and password. Postman receives the authorization code at its callback and exchanges it, together with its PKCE verifier. Click **Use Token** after the token response appears. Access tokens expire in five minutes; refresh tokens last fourteen days and are rotated on refresh.
+
+### Call a protected route
+
+There are currently no task routes, and the book/member routes are not protected. The protected route available for a bearer-token check is `POST http://127.0.0.1:8000/auth/change-password`. Select **Bearer Token** authorization and use the access token, then send raw JSON:
+
+```json
+{
+  "current_password": "Test-password-123!",
+  "new_password": "Another-password-456!"
+}
+```
+
+A successful password change revokes the user's existing access and refresh tokens; authenticate again afterward. Expired, revoked, or altered access tokens should return `401`.
+
+### Test password-reset email
+
+Send `POST http://127.0.0.1:8000/auth/forgot-password` with raw JSON `{"email":"an-inbox-you-can-check@example.com"}`. Copy the code from the email and send `POST http://127.0.0.1:8000/auth/reset-password` with `email`, `otp`, and `new_password`. The forgot-password response is deliberately the same whether or not the account exists.
+
+User, OTP, authorization-code, and token records are process-local. Use a fresh address for another registration and remember that restarting the server clears those records.
+
 | Method | Path | Request | Success |
 | --- | --- | --- | --- |
 | `POST` | `/auth/register` | `name`, `email`, `password` | `201`, user and verification message; sends OTP |
@@ -120,8 +189,6 @@ OAuth client ID is `bookshelf-postman`, with registered callbacks `https://oauth
 
 Access tokens are opaque bearer strings with a five-minute lifetime. Refresh tokens are associated with the same user and client and expire after 14 days. Authlib's refresh grant rotates refresh tokens; the old token is invalidated on exchange. `get_current_user` checks token membership, expiry, revocation, and resolves the user server-side. The token response uses OAuth JSON fields: `access_token`, `token_type`, `expires_in`, `refresh_token`, and `scope`.
 
-Postman setup: OAuth 2.0 Authorization Code (With PKCE), client ID `bookshelf-postman`, callback `https://oauth.pstmn.io/v1/callback`, authorization URL `http://127.0.0.1:8000/oauth/authorize`, token URL `http://127.0.0.1:8000/oauth/token`, and S256. The browser login page collects credentials; tokens are exchanged at the token endpoint, never passed in URLs.
-
 Request fields are strict; unknown fields are rejected. The API uses the project's centralized Problem Details format for application errors and validation errors.
 
 ## Setup and dependency notes
@@ -138,11 +205,10 @@ python -m pip install -r requirements.txt
 
 Install from the lock file with `python -m pip install --require-hashes -r requirements.txt`.
 
-## Next implementation steps
+## Remaining work and limitations
 
-1. Add automated tests for correct, incorrect, expired, and reused OTPs; attempt limits; resend cooldown and invalidation; and SMTP behavior with a mocked SMTP server.
+1. Add automated tests for OAuth authorization, PKCE failures, refresh rotation, revocation, bearer authentication, and mocked SMTP delivery.
 2. Clean up OTP records when delivery fails and consider generic responses for unknown resend addresses to reduce account enumeration.
-3. Add explicit email verification and password reset services as separate use cases.
-4. Integrate Authlib's authorization-code flow with PKCE and reject unverified users before issuing authorization codes.
-5. Add bearer-token authentication and task ownership rules before exposing authenticated task operations.
-6. Replace in-memory repositories with a durable database only if/when that storage requirement changes; preserve service-facing repository contracts.
+3. Add actual task routes and enforce per-user ownership; books and members remain unauthenticated for now.
+4. Add a user consent screen if explicit permission approval is needed. The preconfigured client currently receives consent implicitly after successful login.
+5. Replace in-memory repositories only if the storage requirement changes; preserve service-facing repository contracts.
