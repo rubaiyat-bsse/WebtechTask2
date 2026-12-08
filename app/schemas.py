@@ -36,6 +36,48 @@ class MemberRead(BaseModel):
     email: str
 
 
+class UserRegister(InputModel):
+    name: str = Field(min_length=1, max_length=120)
+    email: str = Field(min_length=3, max_length=254)
+    password: str = Field(min_length=12, max_length=128)
+
+
+class UserRead(BaseModel):
+    id: int
+    name: str
+    email: str
+    is_verified: bool
+
+
+class RegistrationRead(BaseModel):
+    user: UserRead
+    message: str
+
+
+class EmailOTPInput(InputModel):
+    email: str = Field(min_length=3, max_length=254)
+    otp: str = Field(pattern=r"^[0-9]{6}$")
+
+
+class EmailInput(InputModel):
+    email: str = Field(min_length=3, max_length=254)
+
+
+class PasswordChangeInput(InputModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=12, max_length=128)
+
+
+class ForgotPasswordInput(InputModel):
+    email: str = Field(min_length=3, max_length=254)
+
+
+class ResetPasswordInput(InputModel):
+    email: str = Field(min_length=3, max_length=254)
+    otp: str = Field(pattern=r"^[0-9]{6}$")
+    new_password: str = Field(min_length=12, max_length=128)
+
+
 class Problem(BaseModel):
     type: str
     title: str

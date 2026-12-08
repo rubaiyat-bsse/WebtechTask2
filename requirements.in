@@ -1,5 +1,7 @@
 # Application runtime
 fastapi
+Authlib
+pwdlib[argon2]
 pydantic
 starlette
 uvicorn

@@ -17,6 +17,11 @@ from app.repositories.book_repository import BookRepository
 from app.repositories.database import Database
 from app.repositories.member_repository import MemberRepository
 from app.routes import books, members
+from app.routes import auth, oauth
+from app.repositories.memory_store import MemoryStore, UserRepository
+from app.services.auth_service import AuthService
+from app.services.email_service import ConsoleEmailService, SMTPEmailService
+from app.services.oauth_service import ListAuthorizationServer, OAuthClient
 from app.services.book_service import BookService
 from app.services.member_service import MemberService
 from app.services.ports import Repositories
@@ -61,8 +66,22 @@ def create_app(overrides: dict | None = None) -> FastAPI:
 
     app.state.book_service = BookService(unit_of_work, config.MAX_COPIES)
     app.state.member_service = MemberService(unit_of_work)
+    app.state.memory_store = MemoryStore()
+    email_service = (ConsoleEmailService() if config.EMAIL_BACKEND == "console" else
+                     SMTPEmailService(config.SMTP_HOST, config.SMTP_PORT,
+                                      config.SMTP_SENDER_EMAIL, config.SMTP_PASSWORD))
+    app.state.auth_service = AuthService(UserRepository(app.state.memory_store),
+                                         app.state.memory_store, email_service)
+    app.state.user_repository = UserRepository(app.state.memory_store)
+    app.state.memory_store.oauth_clients.append(OAuthClient(
+        "bookshelf-postman", ("https://oauth.pstmn.io/v1/callback", "http://localhost:8080/callback")
+    ))
+    app.state.oauth_server = ListAuthorizationServer(
+        app.state.memory_store, UserRepository(app.state.memory_store))
     app.include_router(books.router)
     app.include_router(members.router)
+    app.include_router(auth.router)
+    app.include_router(oauth.router)
 
     @app.get("/health", tags=["Operations"])
     def health():
